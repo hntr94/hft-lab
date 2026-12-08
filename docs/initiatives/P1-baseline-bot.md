@@ -132,7 +132,7 @@ hft-lab run summary
   simulated time:   1h 00m
   latency:          1.000000 ms each way
   fees:             maker 0.0200% / taker 0.0500%
-  orders sent:      66,976   (rejected by risk: 16,327)
+  orders sent:      66,976   (rejected by risk: 3,481)
   fills:            17,360   (buy 8,704 / sell 8,656 · maker 17,360 / taker 0)
   volume:           12.92163 BTC
   final inventory:  +0.00945 BTC
