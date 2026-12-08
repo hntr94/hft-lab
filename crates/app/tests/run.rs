@@ -68,6 +68,55 @@ fn config_validation() {
                 ..cfg()
             },
         ),
+        (
+            "max_loss_usdt",
+            AppConfig {
+                max_loss_usdt: -1,
+                ..cfg()
+            },
+        ),
+        (
+            "max_loss_usdt",
+            AppConfig {
+                max_loss_usdt: i64::MAX / 1_000,
+                ..cfg()
+            },
+        ),
+        (
+            "price_band_ticks",
+            AppConfig {
+                price_band_ticks: 0,
+                ..cfg()
+            },
+        ),
+        (
+            "price_band_ticks",
+            AppConfig {
+                price_band_ticks: -1,
+                ..cfg()
+            },
+        ),
+        (
+            "skew_ticks",
+            AppConfig {
+                skew_ticks: -1,
+                ..cfg()
+            },
+        ),
+        (
+            "duration_secs",
+            AppConfig {
+                duration_secs: u64::MAX / 100,
+                ..cfg()
+            },
+        ),
+        (
+            "latency_us",
+            AppConfig {
+                latency_us: u64::MAX / 100,
+                ..cfg()
+            },
+        ),
     ];
     for (field, c) in bad {
         let err = c.validate().expect_err(field);
@@ -76,6 +125,8 @@ fn config_validation() {
     let ok = AppConfig {
         latency_us: 0,
         maker_fee_ppm: -100,
+        max_loss_usdt: 0,
+        skew_ticks: 0,
         ..cfg()
     };
     assert_eq!(ok.validate(), Ok(()));

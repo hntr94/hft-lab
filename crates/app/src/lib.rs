@@ -15,6 +15,7 @@ use types::{
 };
 use venue::{SimVenue, Venue};
 
+mod dispatch;
 pub mod pnl;
 
 pub use pnl::PnlTracker;
@@ -93,7 +94,45 @@ impl AppConfig {
         if self.max_order_lots <= 0 {
             return Err("max_order_lots must be > 0".to_string());
         }
+        if self.price_band_ticks <= 0 {
+            return Err("price_band_ticks must be > 0".to_string());
+        }
+        if self.skew_ticks < 0 {
+            return Err("skew_ticks must be >= 0".to_string());
+        }
+        if self.max_loss_usdt < 0 {
+            return Err("max_loss_usdt must be >= 0".to_string());
+        }
+        if self.max_loss().is_none() {
+            return Err("max_loss_usdt is too large".to_string());
+        }
+        if self.latency_ns().is_none() {
+            return Err("latency_us is too large".to_string());
+        }
+        if self.duration_ns().is_none() {
+            return Err("duration_secs is too large".to_string());
+        }
         Ok(())
+    }
+
+    /// The loss limit in `Cash` units, or `None` if it does not fit.
+    fn max_loss(&self) -> Option<Cash> {
+        self.max_loss_usdt
+            .checked_mul(CASH_UNITS_PER_USDT)
+            .map(Cash)
+    }
+
+    /// The run length in nanoseconds, or `None` if it does not fit (or if
+    /// adding the latency on top could overflow the simulated clock).
+    fn duration_ns(&self) -> Option<u64> {
+        let ns = self.duration_secs.checked_mul(1_000_000_000)?;
+        ns.checked_add(self.latency_ns()?.checked_mul(2)?)?;
+        Some(ns)
+    }
+
+    /// The one-way latency in nanoseconds, or `None` if it does not fit.
+    fn latency_ns(&self) -> Option<u64> {
+        self.latency_us.checked_mul(1_000)
     }
 }
 
@@ -109,6 +148,8 @@ pub struct Summary {
     pub taker_fee_ppm: i64,
     /// Orders and cancels sent to the venue, including the cancels sent on a halt.
     pub orders_sent: u64,
+    /// Distinct orders blocked by risk. Re-proposing the same blocked order on
+    /// consecutive updates counts once.
     pub risk_rejections: u64,
     pub fills: u64,
     pub buys: u64,
@@ -239,7 +280,7 @@ pub fn run(cfg: &AppConfig) -> Summary {
         max_order_qty: Qty(cfg.max_order_lots),
         price_band_ticks: cfg.price_band_ticks,
         max_open_orders: cfg.max_open_orders,
-        max_loss: Cash(cfg.max_loss_usdt * CASH_UNITS_PER_USDT),
+        max_loss: cfg.max_loss().expect("validate() checks max_loss_usdt"),
     };
     let risk: Box<dyn RiskCheck> = match cfg.risk {
         Impl::Standin => Box::new(MaxPositionOnly::new(limits)),
@@ -252,8 +293,8 @@ pub fn run(cfg: &AppConfig) -> Summary {
 pub fn run_with(cfg: &AppConfig, mut risk: Box<dyn RiskCheck>) -> Summary {
     let sim_cfg = SimConfig {
         seed: cfg.seed,
-        duration_ns: cfg.duration_secs * 1_000_000_000,
-        latency_ns: cfg.latency_us * 1_000,
+        duration_ns: cfg.duration_ns().expect("validate() checks duration_secs"),
+        latency_ns: cfg.latency_ns().expect("validate() checks latency_us"),
         fees: FeeSchedule {
             maker_ppm: cfg.maker_fee_ppm,
             taker_ppm: cfg.taker_fee_ppm,
@@ -278,7 +319,7 @@ pub fn run_with(cfg: &AppConfig, mut risk: Box<dyn RiskCheck>) -> Summary {
     let mut pnl = PnlTracker::new();
 
     let mut orders_sent = 0u64;
-    let mut risk_rejections = 0u64;
+    let mut rejections = dispatch::RejectionCounter::default();
     let mut halted: Option<String> = None;
 
     while let Some((now, ev)) = venue.next_event() {
@@ -325,7 +366,7 @@ pub fn run_with(cfg: &AppConfig, mut risk: Box<dyn RiskCheck>) -> Summary {
             position: tracker.position(),
             open_orders: &open,
         };
-        let actions = strategy.on_update(&ctx);
+        let actions = dispatch::cancels_first(strategy.on_update(&ctx));
         for action in actions {
             let risk_ctx = RiskContext {
                 position: tracker.position(),
@@ -343,7 +384,7 @@ pub fn run_with(cfg: &AppConfig, mut risk: Box<dyn RiskCheck>) -> Summary {
                 Action::Cancel(_) => Order::Cancel,
             };
             if risk.check(&order, &risk_ctx).is_err() {
-                risk_rejections += 1;
+                rejections.reject(&action);
                 continue;
             }
             let cmd = match action {
@@ -355,6 +396,7 @@ pub fn run_with(cfg: &AppConfig, mut risk: Box<dyn RiskCheck>) -> Summary {
                 orders_sent += 1;
             }
         }
+        rejections.end_update();
     }
 
     Summary {
@@ -365,7 +407,7 @@ pub fn run_with(cfg: &AppConfig, mut risk: Box<dyn RiskCheck>) -> Summary {
         maker_fee_ppm: cfg.maker_fee_ppm,
         taker_fee_ppm: cfg.taker_fee_ppm,
         orders_sent,
-        risk_rejections,
+        risk_rejections: rejections.count(),
         fills: pnl.fills(),
         buys: pnl.buys(),
         sells: pnl.sells(),
