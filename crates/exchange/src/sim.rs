@@ -1,7 +1,10 @@
 //! Discrete-event simulation: the bot, the exchange and the synthetic market,
 //! connected by one-way latency.
 
-use types::{BOT, BotEvent, Command, FeeSchedule, LIQUIDITY, MarketData, Price, Timestamp};
+use types::{
+    BOT, BotEvent, Command, ExecEvent, FeeSchedule, LIQUIDITY, MarketData, Price, RejectReason,
+    Timestamp,
+};
 
 use crate::engine::{MatchOutput, MatchingEngine};
 use crate::scheduler::Scheduler;
@@ -44,6 +47,9 @@ enum SimEvent {
     FairStep,
     LpRefresh,
     TakerArrival,
+    /// A command sent by the bot; its id must name the bot as owner.
+    FromBot(Command),
+    /// A command injected directly at the exchange (tests, scenarios).
     ToExchange(Command),
     ToBot(BotEvent),
 }
@@ -89,9 +95,13 @@ impl Simulation {
     }
 
     /// Sends a command from the bot; it reaches the exchange after the latency.
+    ///
+    /// The exchange only accepts it if its order id names `BOT` as the owner;
+    /// otherwise the bot gets `Reject { reason: NotOwner }` and the book is
+    /// untouched, as on a real venue where ownership comes from the session.
     pub fn send(&mut self, cmd: Command) {
         let at = self.now.plus_nanos(self.cfg.latency_ns);
-        self.queue.push(at, SimEvent::ToExchange(cmd));
+        self.queue.push(at, SimEvent::FromBot(cmd));
     }
 
     /// Makes a command arrive at the exchange exactly at `at` (tests, scenarios).
@@ -131,6 +141,20 @@ impl Simulation {
         };
         match event {
             SimEvent::ToBot(ev) => return Some(ev),
+            SimEvent::FromBot(cmd) => {
+                let id = cmd.order_id();
+                if id.trader == BOT {
+                    out = self.engine.submit(&cmd);
+                } else {
+                    out.exec.push((
+                        BOT,
+                        ExecEvent::Reject {
+                            id,
+                            reason: RejectReason::NotOwner,
+                        },
+                    ));
+                }
+            }
             SimEvent::ToExchange(cmd) => out = self.engine.submit(&cmd),
             SimEvent::FairStep => {
                 self.market.step_fair();

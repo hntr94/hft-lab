@@ -68,6 +68,9 @@ pub enum RejectReason {
     /// A cancel named an order that is not resting (never existed, or already
     /// filled or cancelled).
     UnknownOrder,
+    /// The order id names a different trader than the sender. Only the
+    /// owner of an order may place or cancel it.
+    NotOwner,
 }
 
 /// A report from the exchange about one of your orders.

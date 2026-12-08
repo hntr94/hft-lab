@@ -193,3 +193,57 @@ fn lp_refresh_crossing_bot_quote_delivers_bot_fill() {
         "bot never saw a Fill from an LP refresh crossing its bid"
     );
 }
+
+#[test]
+fn bot_cannot_act_on_other_traders_orders() {
+    let mut sim = Simulation::new(quiet(1_000_000));
+    let lp_bid = OrderId {
+        trader: LIQUIDITY,
+        seq: 1,
+    };
+    sim.inject(
+        Timestamp(0),
+        Command::New(NewOrder {
+            id: lp_bid,
+            side: Side::Buy,
+            qty: Qty(5),
+            kind: OrderType::Limit { price: Price(100) },
+        }),
+    );
+    let spoofed = OrderId {
+        trader: TAKER,
+        seq: 9,
+    };
+    sim.send(Command::Cancel(lp_bid));
+    sim.send(Command::New(NewOrder {
+        id: spoofed,
+        side: Side::Sell,
+        qty: Qty(5),
+        kind: OrderType::Limit { price: Price(200) },
+    }));
+    let mut execs = Vec::new();
+    while let Some((_, ev)) = sim.next_bot_event() {
+        if let BotEvent::Exec(e) = ev {
+            execs.push(e);
+        }
+    }
+    assert_eq!(
+        execs,
+        vec![
+            ExecEvent::Reject {
+                id: lp_bid,
+                reason: RejectReason::NotOwner
+            },
+            ExecEvent::Reject {
+                id: spoofed,
+                reason: RejectReason::NotOwner
+            },
+        ]
+    );
+    // The spoofed ask never reached the book: there is still no ask.
+    assert_eq!(sim.exchange_mid(), None);
+    // The LP's bid is still resting: a bot ask at 300 makes the mid (100 + 300) / 2.
+    sim.send(bot_limit(1, Side::Sell, 300, 5));
+    while sim.next_bot_event().is_some() {}
+    assert_eq!(sim.exchange_mid(), Some(Price(200)));
+}
